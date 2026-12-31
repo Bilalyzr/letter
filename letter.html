@@ -1,0 +1,843 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>A letter for you</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Great+Vibes&family=Mrs+Saint+Delafield&family=Pinyon+Script&display=swap" rel="stylesheet">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; overflow: hidden; background: #050302; }
+  canvas#film { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+
+  .layer { position: fixed; inset: 0; pointer-events: none; }
+
+  /* Soft lens blur at the top and bottom of the frame */
+  .lens {
+    -webkit-backdrop-filter: blur(5px);
+    backdrop-filter: blur(5px);
+    -webkit-mask-image: linear-gradient(#000 6%, transparent 32%, transparent 70%, #000 96%);
+    mask-image: linear-gradient(#000 6%, transparent 32%, transparent 70%, #000 96%);
+    transition: opacity 2s;
+  }
+  .vignette { background: radial-gradient(ellipse at center, transparent 48%, rgba(5,2,0,.72) 100%); }
+  .grain {
+    inset: -100px;
+    opacity: .075;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='220' height='220'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='220' height='220' filter='url(%23n)'/%3E%3C/svg%3E");
+    animation: grain .5s steps(1) infinite;
+  }
+  @keyframes grain {
+    0% { transform: translate(0,0); } 25% { transform: translate(-60px,40px); }
+    50% { transform: translate(50px,-70px); } 75% { transform: translate(-30px,-50px); }
+  }
+
+  /* Cinema bars */
+  .bar { position: fixed; left: 0; right: 0; height: 8vh; background: #000; pointer-events: none; }
+  .bar.top { top: 0; } .bar.bottom { bottom: 0; }
+
+  .fade { background: #050302; transition: opacity 3s ease; }
+  .fade.gone { opacity: 0; }
+
+  .caption {
+    position: fixed; left: 0; right: 0; bottom: 12vh;
+    text-align: center; color: #f6dfb6;
+    font: 1.7rem "Pinyon Script", "Apple Chancery", cursive;
+    text-shadow: 0 2px 10px #000, 0 0 3px #000;
+    padding: 0 20px; pointer-events: none;
+    opacity: 0; transition: opacity 1.2s;
+  }
+  .caption.on { opacity: 1; }
+
+  .controls {
+    position: fixed; right: 14px; bottom: calc(1vh + env(safe-area-inset-bottom));
+    display: flex; gap: 8px;
+  }
+  .controls button {
+    background: none; border: 0; color: #dcc399; cursor: pointer;
+    font: 1.3rem "Pinyon Script", "Apple Chancery", cursive;
+    padding: 8px 12px; min-height: 40px;
+  }
+  .controls button:hover { color: #fff2d6; }
+  .controls button:focus-visible { outline: 2px solid #f3d9a8; }
+  [hidden] { display: none !important; }
+
+  .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  @media (prefers-reduced-motion: reduce) { .grain { animation: none; } }
+</style>
+<script type="importmap">
+{ "imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+} }
+</script>
+</head>
+<body>
+<canvas id="film" aria-hidden="true"></canvas>
+<div class="layer lens" id="lens"></div>
+<div class="layer vignette"></div>
+<div class="layer grain"></div>
+<div class="layer fade" id="fade"></div>
+<div class="bar top"></div>
+<div class="bar bottom"></div>
+<p class="caption on" id="caption" role="status">Lighting the candle…</p>
+<div class="controls">
+  <button id="open" hidden>Open the letter</button>
+  <button id="skip" hidden>Skip to the end</button>
+  <button id="sound" hidden>Sound off</button>
+  <button id="again" hidden>Watch again</button>
+</div>
+<div class="sr" id="readable"></div>
+
+<script>
+  // Friendly message if the 3D library cannot load
+  setTimeout(() => {
+    if (!window.filmReady) document.getElementById("caption").textContent =
+      "The scene could not load. Please check the internet and reopen this page in Chrome or Safari.";
+  }, 20000);
+</script>
+
+<script type="module">
+import * as THREE from "three";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+/* ========= EDIT YOUR LETTER HERE ========= */
+const LETTER = {
+  cover: "To My Love",
+  date: "1st January, 2027",
+  title: "Happy New Year",
+  greeting: "My dearest love,",
+  paragraphs: [
+    "Before this new year fills up with plans and busy days, I wanted to slow down and write to you the old way, with ink, paper and my whole heart.",
+    "Thank you for the year behind us. You made its ordinary days worth remembering, and on the hard ones, just hearing your voice made everything lighter.",
+    "For the year ahead, I wish you mornings that begin gently, dreams that come closer, and so many reasons to laugh that you lose count. I hope to be the cause of at least half of them.",
+    "I cannot promise you a perfect year. But I promise to listen, to hold your hand through all of it, and to choose you again every single day.",
+    "Of everything this new year may bring, you are still my favourite part."
+  ],
+  closing: "Forever yours,",
+  signature: "Bilal"
+};
+const PEN_SPEED = 8;   // higher = faster writing
+/* ========================================= */
+
+const $ = id => document.getElementById(id);
+const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const clamp01 = x => Math.min(1, Math.max(0, x));
+const smooth = x => x * x * (3 - 2 * x);
+const mix = (a, b, t) => a + (b - a) * t;
+
+[LETTER.date, LETTER.title, LETTER.greeting, ...LETTER.paragraphs, LETTER.closing, LETTER.signature]
+  .forEach(text => { const p = document.createElement("p"); p.textContent = text; $("readable").append(p); });
+
+/* ---------- Fonts ---------- */
+const BODY = '"Pinyon Script", "Apple Chancery", cursive';
+const TITLE = '"Great Vibes", "Apple Chancery", cursive';
+const SIGN = '"Mrs Saint Delafield", "Great Vibes", cursive';
+await Promise.race([
+  Promise.all([BODY, TITLE, SIGN].map(f => document.fonts.load("60px " + f))).catch(() => {}),
+  new Promise(r => setTimeout(r, 6000))
+]);
+
+/* ---------- Noise and canvas helpers ---------- */
+const table = Float32Array.from({ length: 65536 }, Math.random);
+const cell = (x, y) => table[(x & 255) + ((y & 255) << 8)];
+function noise(x, y) {
+  const xi = Math.floor(x), yi = Math.floor(y);
+  const u = smooth(x - xi), v = smooth(y - yi);
+  return mix(mix(cell(xi, yi), cell(xi + 1, yi), u), mix(cell(xi, yi + 1), cell(xi + 1, yi + 1), u), v);
+}
+function fbm(x, y, octaves) {
+  let sum = 0, amp = 0.5, total = 0;
+  for (let i = 0; i < octaves; i++) {
+    sum += amp * noise(x, y); total += amp;
+    x = x * 2 + 17; y = y * 2 + 31; amp *= 0.5;
+  }
+  return sum / total;
+}
+function makeCanvas(w, h) {
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  return c;
+}
+function pixels(w, h, fn) {
+  const c = makeCanvas(w, h), ctx = c.getContext("2d"), img = ctx.createImageData(w, h);
+  for (let y = 0, i = 0; y < h; y++) for (let x = 0; x < w; x++, i += 4) {
+    const [r, g, b] = fn(x, y);
+    img.data[i] = r; img.data[i + 1] = g; img.data[i + 2] = b; img.data[i + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+
+/* ---------- Renderer and scene ---------- */
+const renderer = new THREE.WebGLRenderer({ canvas: $("film"), antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x080402);
+scene.fog = new THREE.Fog(0x080402, 26, 55);
+const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 100);
+const pmrem = new THREE.PMREMGenerator(renderer);
+const reflections = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+
+function texture(canvas, isColor) {
+  const t = new THREE.CanvasTexture(canvas);
+  if (isColor) t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return t;
+}
+function add(parent, geometry, material, x = 0, y = 0, z = 0) {
+  const m = new THREE.Mesh(geometry, material);
+  m.position.set(x, y, z);
+  m.castShadow = m.receiveShadow = true;
+  parent.add(m);
+  return m;
+}
+
+/* ---------- Wooden desk (lies flat, z points up) ---------- */
+const woodHeight = new Float32Array(1024 * 1024);
+const woodCanvas = pixels(1024, 1024, (x, y) => {
+  const plank = Math.floor(y / 256), py = y % 256;
+  const warp = fbm(x / 260 + plank * 9, y / 60, 3);
+  const rings = 0.5 + 0.5 * Math.sin((py / 256 * 7 + warp * 9 + plank * 2) * 3.2);
+  const fibre = fbm(x / 70 + plank * 40, y / 2.2, 3);
+  let v = 0.48 + rings * 0.2 + (fibre - 0.5) * 0.75 + (cell(plank, 7) - 0.5) * 0.16;
+  if (py < 4) v *= 0.22;
+  woodHeight[y * 1024 + x] = v;
+  return [122 * v + 8, 66 * v + 4, 33 * v + 2];
+});
+const woodBump = pixels(1024, 1024, (x, y) => {
+  const v = woodHeight[y * 1024 + x] * 220;
+  return [v, v, v];
+});
+const woodMap = texture(woodCanvas, true), woodBumpMap = texture(woodBump);
+for (const t of [woodMap, woodBumpMap]) {
+  t.wrapS = t.wrapT = THREE.MirroredRepeatWrapping;
+  t.repeat.set(5, 5);
+}
+add(scene, new THREE.PlaneGeometry(70, 70),
+  new THREE.MeshStandardMaterial({ map: woodMap, bumpMap: woodBumpMap, bumpScale: 1.5, roughness: 0.58 })
+).castShadow = false;
+
+/* ---------- Old brown paper ---------- */
+const W = 6, H = 9, P = H / 3;                 // letter size in the scene
+const CW = 1536, CH = 2304, PH = CH / 3;       // letter size in pixels
+
+const paperBump = texture(pixels(512, 768, (x, y) => {
+  const ridge = 1 - Math.abs(fbm(x / 95, y / 95, 4) * 2 - 1);
+  let v = 0.25 + ridge * ridge * 0.5 + fbm(x / 5, y / 5, 2) * 0.16;
+  for (const fold of [256, 512]) v -= 0.4 * Math.exp(-((y - fold) ** 2) / 7);
+  v *= 255;
+  return [v, v, v];
+}));
+
+const paperCanvas = makeCanvas(CW, CH);
+{
+  const c = paperCanvas.getContext("2d");
+  c.fillStyle = "#cda36b";
+  c.fillRect(0, 0, CW, CH);
+
+  // Age spots, fibres and stains
+  const mottle = pixels(384, 576, (x, y) => {
+    const v = 0.70 + fbm(x / 60, y / 60, 5) * 0.42 + (Math.random() - 0.5) * 0.05;
+    return [255 * v, 250 * v, 236 * v];
+  });
+  c.globalCompositeOperation = "multiply";
+  c.drawImage(mottle, 0, 0, CW, CH);
+  for (let i = 0; i < 900; i++) {
+    c.strokeStyle = `rgba(80,42,14,${Math.random() * 0.16})`;
+    c.lineWidth = 1 + Math.random();
+    const x = Math.random() * CW, y = Math.random() * CH, a = Math.random() * 6.3;
+    c.beginPath(); c.moveTo(x, y); c.lineTo(x + Math.cos(a) * 22, y + Math.sin(a) * 22); c.stroke();
+  }
+  for (let i = 0; i < 9; i++) {
+    const x = Math.random() * CW, y = Math.random() * CH, r = 120 + Math.random() * 300;
+    const g = c.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, "rgba(112,62,22,.26)"); g.addColorStop(1, "rgba(112,62,22,0)");
+    c.fillStyle = g; c.fillRect(0, 0, CW, CH);
+  }
+  // Tea-cup ring
+  for (let i = 0; i < 5; i++) {
+    c.strokeStyle = "rgba(92,46,14,.13)"; c.lineWidth = 4 + i * 4;
+    c.beginPath(); c.arc(1270, 1960, 150 + i * 1.5, 0.4 + i * 0.1, 5.7); c.stroke();
+  }
+  for (const y of [PH, PH * 2]) {
+    const g = c.createLinearGradient(0, y - 22, 0, y + 22);
+    g.addColorStop(0, "rgba(80,40,12,0)"); g.addColorStop(0.5, "rgba(80,40,12,.45)"); g.addColorStop(1, "rgba(80,40,12,0)");
+    c.fillStyle = g; c.fillRect(0, y - 22, CW, 44);
+  }
+
+  // Torn, burnt edge
+  const inset = s => 7 + fbm(s / 38, 3.3, 4) * 34;
+  const edge = [];
+  for (let x = 20; x < CW - 20; x += 7) edge.push([x, inset(x)]);
+  for (let y = 20; y < CH - 20; y += 7) edge.push([CW - inset(y + 3000), y]);
+  for (let x = CW - 20; x > 20; x -= 7) edge.push([x, CH - inset(x + 6000)]);
+  for (let y = CH - 20; y > 20; y -= 7) edge.push([inset(y + 9000), y]);
+  const outline = new Path2D();
+  edge.forEach(([x, y], i) => i ? outline.lineTo(x, y) : outline.moveTo(x, y));
+  outline.closePath();
+  c.lineJoin = "round";
+  for (let w = 190; w > 6; w *= 0.8) {
+    c.strokeStyle = "rgba(76,34,8,.15)"; c.lineWidth = w; c.stroke(outline);
+  }
+  c.globalCompositeOperation = "destination-in";
+  c.fillStyle = "#000"; c.fill(outline);
+  c.globalCompositeOperation = "source-over";
+}
+
+// Back of the letter, with her name on the folded flap
+const backCanvas = makeCanvas(CW / 2, CH / 2);
+{
+  const c = backCanvas.getContext("2d");
+  c.drawImage(paperCanvas, 0, 0, CW / 2, CH / 2);
+  c.translate(CW / 4, CH / 2 - PH / 2 * 0.70);
+  c.scale(1, -1);                              // the flap is seen upside down
+  let size = 96;
+  c.font = `${size}px ${TITLE}`;
+  size *= Math.min(1, 600 / c.measureText(LETTER.cover).width);
+  c.font = `${size}px ${TITLE}`;
+  c.textAlign = "center"; c.textBaseline = "middle";
+  c.fillStyle = "#2d1408";
+  c.fillText(LETTER.cover, 0, 0);
+}
+const backMaterial = new THREE.MeshStandardMaterial({
+  map: texture(backCanvas, true), bumpMap: paperBump, bumpScale: 2.5,
+  roughness: 0.95, alphaTest: 0.5, side: THREE.BackSide
+});
+
+const letter = new THREE.Group();
+letter.position.z = 0.05;
+scene.add(letter);
+
+const panels = [0, 1, 2].map(i => {
+  const canvas = makeCanvas(CW, PH), ctx = canvas.getContext("2d");
+  ctx.drawImage(paperCanvas, 0, -i * PH);
+  ctx.globalCompositeOperation = "multiply";
+  ctx.fillStyle = "#2d1408";
+  const map = texture(canvas, true);
+  map.repeat.set(1, 3);
+  map.offset.set(0, i - 2);
+
+  const geometry = new THREE.PlaneGeometry(W, P, 48, 24);
+  const pos = geometry.attributes.position, uv = geometry.attributes.uv;
+  const shift = [P / 2, 0, -P / 2][i];
+  for (let n = 0; n < pos.count; n++) {
+    const x = pos.getX(n), y = pos.getY(n), gy = (1 - i) * P + y;
+    uv.setXY(n, x / W + 0.5, gy / H + 0.5);
+    pos.setXYZ(n, x, y + shift, 0.012 * (Math.sin(x * 1.7 + gy) + Math.sin(gy * 2.3 - x * 0.8)));
+  }
+  geometry.computeVertexNormals();
+
+  const hinge = new THREE.Group();
+  hinge.position.y = [P / 2, 0, -P / 2][i];
+  letter.add(hinge);
+  add(hinge, geometry, new THREE.MeshStandardMaterial({
+    map, bumpMap: paperBump, bumpScale: 2.5, roughness: 0.95, alphaTest: 0.5
+  }));
+  add(hinge, geometry, backMaterial);
+  return { hinge, ctx, map };
+});
+
+function foldTop(f) {      // 1 = folded, 0 = open
+  panels[0].hinge.rotation.x = Math.PI * 0.992 * f;
+  panels[0].hinge.position.z = 0.02 * f;
+}
+function foldBottom(f) {
+  panels[2].hinge.rotation.x = -Math.PI * 0.985 * f;
+  panels[2].hinge.position.z = 0.12 * f;
+}
+foldTop(1); foldBottom(1);
+
+/* ---------- Wax seal ---------- */
+{
+  const wax = new THREE.MeshPhysicalMaterial({
+    color: 0x8c1512, roughness: 0.36, clearcoat: 0.5, clearcoatRoughness: 0.35,
+    envMap: reflections, envMapIntensity: 0.35
+  });
+  const blob = new THREE.Shape();
+  for (let i = 0; i <= 90; i++) {
+    const a = i / 90 * Math.PI * 2;
+    const r = 0.45 + 0.025 * Math.sin(a * 3 + 1) + 0.02 * Math.sin(a * 5) + 0.012 * Math.sin(a * 9 + 2);
+    i ? blob.lineTo(Math.cos(a) * r, Math.sin(a) * r) : blob.moveTo(r * Math.cos(a), r * Math.sin(a));
+  }
+  const heart = new THREE.Shape();
+  heart.moveTo(0, -0.2);
+  heart.bezierCurveTo(-0.32, 0.0, -0.22, 0.24, 0, 0.1);
+  heart.bezierCurveTo(0.22, 0.24, 0.32, 0.0, 0, -0.2);
+
+  const seal = new THREE.Group();
+  seal.position.set(0, -P + 0.95, -0.02);
+  seal.rotation.x = Math.PI;
+  add(seal, new THREE.ExtrudeGeometry(blob, { depth: 0.03, bevelSize: 0.05, bevelThickness: 0.05, bevelSegments: 6 }), wax);
+  add(seal, new THREE.TorusGeometry(0.34, 0.028, 12, 60), wax, 0, 0, 0.085);
+  add(seal, new THREE.ExtrudeGeometry(heart, { depth: 0.02, bevelSize: 0.02, bevelThickness: 0.025, bevelSegments: 4 }), wax, 0, 0, 0.075);
+  panels[2].hinge.add(seal);
+}
+
+/* ---------- Candle ---------- */
+const CANDLE = V(-4.7, 3.1, 0);
+function upright(geometry) { return geometry.rotateX(Math.PI / 2); }
+const brass = new THREE.MeshStandardMaterial({
+  color: 0xa8752f, metalness: 1, roughness: 0.34, envMap: reflections, envMapIntensity: 0.55
+});
+const candleWax = new THREE.MeshStandardMaterial({
+  color: 0xe8d3a8, roughness: 0.5, emissive: 0xd0641a, emissiveIntensity: 0.22
+});
+add(scene, upright(new THREE.LatheGeometry(
+  [[0, 0], [1.0, 0], [1.15, 0.16], [1.1, 0.2], [0.95, 0.08], [0.6, 0.08], [0.58, 0.35], [0.5, 0.35]].map(p => new THREE.Vector2(...p)), 48
+)), Object.assign(brass, { side: THREE.DoubleSide }), CANDLE.x, CANDLE.y, 0.01);
+add(scene, upright(new THREE.LatheGeometry(
+  [[0.47, 0], [0.46, 1.9], [0.43, 2.0], [0.36, 1.98], [0.2, 1.9], [0, 1.88]].map(p => new THREE.Vector2(...p)), 40
+)), candleWax, CANDLE.x, CANDLE.y, 0.08).castShadow = false;
+for (let i = 0; i < 7; i++) {                  // wax drips
+  const a = i * 0.95 + 0.4, len = 0.3 + cell(i, 3) * 0.8;
+  add(scene, upright(new THREE.CapsuleGeometry(0.055, len, 4, 10)), candleWax,
+    CANDLE.x + Math.cos(a) * 0.46, CANDLE.y + Math.sin(a) * 0.46, 2.0 - len / 2).castShadow = false;
+}
+add(scene, upright(new THREE.CylinderGeometry(0.02, 0.025, 0.24, 8)),
+  new THREE.MeshBasicMaterial({ color: 0x1a0d05 }), CANDLE.x, CANDLE.y, 2.08).castShadow = false;
+
+function glowSprite(stops, w, h, stretch) {
+  const c = makeCanvas(128, 256), x = c.getContext("2d");
+  x.translate(64, stretch ? 165 : 128);
+  if (stretch) {
+    x.beginPath(); x.moveTo(0, -150);
+    x.bezierCurveTo(14, -80, 46, -30, 38, 25);
+    x.bezierCurveTo(32, 72, -32, 72, -38, 25);
+    x.bezierCurveTo(-46, -30, -14, -80, 0, -150);
+    x.filter = "blur(5px)";
+  } else { x.scale(1, 2); x.beginPath(); x.rect(-64, -64, 128, 128); }
+  const g = x.createRadialGradient(0, stretch ? 15 : 0, 0, 0, 0, stretch ? 140 : 64);
+  stops.forEach(([p, color]) => g.addColorStop(p, color));
+  x.fillStyle = g; x.fill();
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: texture(c, true), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, fog: false
+  }));
+  s.scale.set(w, h, 1);
+  scene.add(s);
+  return s;
+}
+const flame = glowSprite([[0, "#fffbe8"], [0.35, "#ffd876"], [0.75, "#ff8a1e"], [1, "rgba(255,80,0,0)"]], 0.52, 1.05, true);
+const halo = glowSprite([[0, "rgba(255,160,60,.42)"], [0.35, "rgba(255,120,30,.13)"], [1, "rgba(255,90,10,0)"]], 6, 6, false);
+halo.position.set(CANDLE.x, CANDLE.y, 2.5);
+
+/* ---------- Lights ---------- */
+const candleLight = new THREE.PointLight(0xff9a45, 60, 0, 1.6);
+candleLight.castShadow = true;
+candleLight.shadow.mapSize.set(1024, 1024);
+candleLight.shadow.bias = -0.002;
+candleLight.shadow.normalBias = 0.03;
+candleLight.shadow.radius = 4;
+scene.add(candleLight);
+
+const windowLight = new THREE.DirectionalLight(0xffdcb0, 1.35);
+windowLight.position.set(6, 7, 11);
+windowLight.castShadow = true;
+windowLight.shadow.mapSize.set(2048, 2048);
+Object.assign(windowLight.shadow.camera, { left: -9, right: 9, top: 9, bottom: -9, far: 35 });
+windowLight.shadow.bias = -0.0006;
+windowLight.shadow.normalBias = 0.03;
+windowLight.shadow.radius = 5;
+scene.add(windowLight, new THREE.HemisphereLight(0x8fa3c8, 0x3a1d0a, 0.4));
+
+/* ---------- Fountain pen (tip at the origin) ---------- */
+const pen = new THREE.Group();
+{
+  const lathe = pts => new THREE.LatheGeometry(pts.map(p => new THREE.Vector2(...p)), 32);
+  const gold = brass.clone(); gold.color.set(0xd9a548); gold.roughness = 0.22;
+  const lacquer = new THREE.MeshPhysicalMaterial({
+    color: 0x160a07, roughness: 0.2, clearcoat: 1, clearcoatRoughness: 0.08, envMap: reflections, envMapIntensity: 0.6
+  });
+  add(pen, lathe([[0, 0], [0.012, 0.02], [0.07, 0.32], [0.075, 0.42]]), gold);
+  add(pen, lathe([[0.075, 0.4], [0.105, 0.44], [0.12, 0.95], [0.15, 1.0], [0.165, 1.7], [0.15, 2.9], [0.09, 3.25], [0, 3.3]]), lacquer);
+  add(pen, lathe([[0.12, 0.95], [0.16, 0.97], [0.16, 1.05], [0.15, 1.07]]), gold);
+  add(pen, lathe([[0.15, 2.75], [0.163, 2.77], [0.16, 2.84], [0.15, 2.86]]), gold);
+  scene.add(pen);
+}
+const UP = V(0, 1, 0);
+const restPos = V(4.0, -1.6, 0.17), restDir = V(0.16, 1, 0).normalize();
+const writeDir = V(0.55, -0.42, 0.78).normalize();
+const penDir = restDir.clone();
+pen.position.copy(restPos);
+
+/* ---------- Rose petals and floating dust ---------- */
+const petalMaterial = new THREE.MeshStandardMaterial({ color: 0x7d0f18, roughness: 0.62, side: THREE.DoubleSide });
+const petalShape = new THREE.SphereGeometry(0.42, 18, 10, 0, Math.PI * 2, 0, 0.95).translate(0, -0.3, 0);
+[[-3.9, -0.6], [-4.7, -1.5], [3.9, 2.7], [4.8, 1.9], [-3.8, 5.2], [4.3, -3.8], [-4.4, -4.1], [2.6, 5.4]].forEach(([x, y], i) => {
+  const petal = add(scene, petalShape, petalMaterial, x, y, 0.08);
+  petal.scale.set(0.85, 0.55, 1.1);
+  petal.rotation.set(Math.PI / 2 * (i % 2 ? 1 : -1) + 0.15, i * 1.7, 0.2, "ZXY");
+  petal.rotation.z = i * 1.3;
+});
+
+const dustCount = 170, dustPos = new Float32Array(dustCount * 3);
+for (let i = 0; i < dustCount; i++) {
+  dustPos[i * 3] = (Math.random() - 0.5) * 16;
+  dustPos[i * 3 + 1] = (Math.random() - 0.5) * 14;
+  dustPos[i * 3 + 2] = Math.random() * 7;
+}
+const dustGeometry = new THREE.BufferGeometry();
+dustGeometry.setAttribute("position", new THREE.BufferAttribute(dustPos, 3));
+const dot = makeCanvas(32, 32);
+{
+  const c = dot.getContext("2d"), g = c.createRadialGradient(16, 16, 0, 16, 16, 16);
+  g.addColorStop(0, "#fff"); g.addColorStop(1, "rgba(255,255,255,0)");
+  c.fillStyle = g; c.fillRect(0, 0, 32, 32);
+}
+const dust = new THREE.Points(dustGeometry, new THREE.PointsMaterial({
+  map: texture(dot, true), color: 0xffc27a, size: 0.05, transparent: true, opacity: 0.45,
+  blending: THREE.AdditiveBlending, depthWrite: false
+}));
+dust.frustumCulled = false;
+scene.add(dust);
+
+/* ---------- Page layout: finds the largest text that fits ---------- */
+function layout(k) {
+  const c = panels[0].ctx, margin = 165, width = CW - margin * 2, lines = [];
+  let y = 120;
+  function block(text, face, size, align, lineHeight, after, indent = 0) {
+    size *= k;
+    c.font = `${size}px ${face}`;
+    const rows = [];
+    let row = "";
+    for (const word of text.trim().split(/\s+/)) {
+      const test = row ? row + " " + word : word;
+      const room = width - (rows.length ? 0 : indent);
+      if (row && c.measureText(test).width > room) { rows.push(row); row = word; } else row = test;
+    }
+    rows.push(row);
+    rows.forEach((text, i) => {
+      y += size * lineHeight;
+      const w = c.measureText(text).width;
+      const x = align === "right" ? CW - margin - w : align === "center" ? (CW - w) / 2 : margin + (i ? 0 : indent);
+      lines.push({ text, x: Math.round(x), y: Math.round(y), w, size, font: c.font });
+    });
+    y += after * k;
+  }
+  block(LETTER.date, BODY, 60, "right", 1.1, 10);
+  block(LETTER.title, TITLE, 150, "center", 1.1, 34);
+  block(LETTER.greeting, BODY, 82, "left", 1.2, 8);
+  LETTER.paragraphs.forEach(p => block(p, BODY, 68, "left", 1.26, 20, 70));
+  block(LETTER.closing, BODY, 74, "right", 1.25, 0);
+  block(LETTER.signature, SIGN, 190, "right", 0.95, 0);
+  return { lines, bottom: y };
+}
+let scale = 1, page = layout(scale);
+while (page.bottom > CH - 150 && scale > 0.4) page = layout(scale *= 0.97);
+const lines = page.lines;
+
+// Paint only the newest slice of ink, so letters stay joined
+function inkSlice(line, from, to) {
+  const top = line.y - line.size * 1.5, bottom = line.y + line.size;
+  panels.forEach(({ ctx, map }, i) => {
+    if (bottom < i * PH || top > (i + 1) * PH) return;
+    ctx.save();
+    ctx.translate(0, -i * PH);
+    ctx.beginPath();
+    ctx.rect(from, top, to - from, bottom - top);
+    ctx.clip();
+    ctx.font = line.font;
+    ctx.fillText(line.text, line.x, line.y);
+    ctx.restore();
+    map.needsUpdate = true;
+  });
+}
+const toWorld = (x, y, z = 0.09) => V((x / CW - 0.5) * W, (0.5 - y / CH) * H, z);
+
+/* ---------- Writing ---------- */
+const writing = { active: false, line: 0, x: 0, inked: 0, gap: 0, from: restPos.clone(), done: null };
+const OVERHANG = 70;
+function startLine(i, pause) {
+  writing.line = i;
+  writing.gap = writing.pause = pause;
+  writing.from.copy(pen.position);
+  writing.x = 0;
+  writing.inked = lines[i].x - OVERHANG;
+}
+function write() {
+  return new Promise(resolve => {
+    writing.done = resolve;
+    writing.active = true;
+    startLine(0, 1.5);
+  });
+}
+function endWriting() {
+  if (!writing.active) return;
+  for (let i = writing.line; i < lines.length; i++) {
+    const from = i === writing.line ? writing.inked : lines[i].x - OVERHANG;
+    inkSlice(lines[i], from, Math.ceil(lines[i].x + lines[i].w + OVERHANG));
+  }
+  writing.active = false;
+  writing.done();
+}
+function updateWriting(dt, t) {
+  const line = lines[writing.line];
+  if (writing.gap > 0) {                       // pen travels to the next line
+    writing.gap = Math.max(0, writing.gap - dt);
+    const p = 1 - writing.gap / writing.pause;
+    pen.position.lerpVectors(writing.from, toWorld(line.x, line.y), smooth(p));
+    pen.position.z += Math.sin(p * Math.PI) * 0.35;
+    return;
+  }
+  writing.x += line.size * PEN_SPEED * dt * (0.7 + 0.6 * noise(t * 3, 5));
+  const finished = writing.x >= line.w;
+  const edge = finished ? Math.ceil(line.x + line.w + OVERHANG) : Math.floor(line.x + writing.x);
+  if (edge > writing.inked) { inkSlice(line, writing.inked, edge); writing.inked = edge; }
+  const stroke = Math.sin(t * 24) * 0.2 + Math.sin(t * 15.3) * 0.1 + 0.18;
+  pen.position.copy(toWorld(line.x + Math.min(writing.x, line.w), line.y - stroke * line.size));
+  if (finished) {
+    if (writing.line + 1 < lines.length) startLine(writing.line + 1, 0.55);
+    else { writing.active = false; writing.done(); }
+  }
+}
+
+/* ---------- Camera ---------- */
+let mode = "intro", introTime = 0, clock = 0, rate = 5;
+const goalPos = V(0, 0, 10), goalLook = V(0, 0, 0), camPos = V(0, 0, 10), camLook = V(0, 0, 0);
+const view = { x: 0, y: 0, zoom: 1 };
+
+// Distance needed to fit a given width and height in the frame
+function distance(w, h) {
+  const t = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  return Math.max(w / (t * camera.aspect), h / t);
+}
+function shot(x, y, dir, dist) {
+  goalLook.set(x, y, 0.05);
+  goalPos.copy(dir).normalize().multiplyScalar(dist).add(goalLook);
+}
+function direct(dt) {
+  if (mode === "intro" || mode === "hold") {
+    const drift = Math.sin(clock * 0.25) * 0.08;
+    shot(0, 0.1, V(drift, -0.62, 0.8), distance(7, 5));
+    if (mode === "intro") {
+      introTime += dt;
+      const t = smooth(clamp01(introTime / 10));
+      const path = new THREE.CatmullRomCurve3([V(-6.3, -2.4, 2.7), V(-4.2, -3.6, 2.5), V(-1.2, -5.2, 3.8), goalPos.clone()]);
+      const looks = new THREE.CatmullRomCurve3([V(-4.7, 3.1, 2.1), V(-3.6, 2.0, 1.2), V(-0.6, 0.4, 0.1), goalLook.clone()]);
+      goalPos.copy(path.getPoint(t));
+      goalLook.copy(looks.getPoint(t));
+    }
+  } else if (mode === "seal") {
+    shot(0, 0.5, V(0.25, -0.75, 0.75), distance(2.4, 2.2));
+  } else if (mode === "unfold") {
+    shot(0, 0, V(-0.3, -0.75, 0.8), distance(7.5, 9));
+  } else if (mode === "write") {
+    // Follow the nib while slowly circling around it
+    const orbit = Math.sin(clock * 0.13) * 0.32, tilt = 0.48 + Math.sin(clock * 0.09) * 0.13;
+    const breathe = 1 + Math.sin(clock * 0.17) * 0.12;
+    shot(pen.position.x * 0.5, pen.position.y - 0.15, V(orbit, -tilt, 0.9), distance(4.4, 3.8) * breathe);
+  } else if (mode === "end") {
+    shot(view.x, view.y, V(0, -0.2, 1), distance(6.6, 10.8) / view.zoom);
+  }
+}
+
+/* ---------- Tweens ---------- */
+const tweens = new Set();
+function tween(seconds, fn) {
+  return new Promise(resolve => tweens.add({ t: 0, seconds: calm ? 0.01 : seconds, fn, resolve }));
+}
+const pause = seconds => tween(seconds, () => {});
+
+/* ---------- Main loop ---------- */
+function resize() {
+  renderer.setSize(innerWidth, innerHeight, false);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+}
+addEventListener("resize", resize);
+resize();
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  clock += dt;
+
+  for (const w of [...tweens]) {
+    w.t = Math.min(1, w.t + dt / w.seconds);
+    w.fn(smooth(w.t));
+    if (w.t === 1) { tweens.delete(w); w.resolve(); }
+  }
+
+  // Pen
+  if (writing.active) updateWriting(dt, clock);
+  penDir.lerp(writing.active ? writeDir : restDir, 1 - Math.exp(-dt * 4)).normalize();
+  pen.quaternion.setFromUnitVectors(UP, penDir);
+
+  // Candle flicker
+  const f = 0.86 + noise(clock * 5, 1) * 0.2 + noise(clock * 13, 9) * 0.08;
+  const sway = (noise(clock * 2.2, 4) - 0.5) * 0.12;
+  candleLight.intensity = 60 * f;
+  candleLight.position.set(CANDLE.x + sway, CANDLE.y, 2.75 + f * 0.1);
+  flame.position.set(CANDLE.x + sway * 0.4, CANDLE.y, 2.5);
+  flame.scale.set(0.52, 0.85 + f * 0.25, 1);
+  flame.material.rotation = -sway * 0.8;
+  halo.material.opacity = f;
+
+  // Dust
+  for (let i = 0; i < dustCount; i++) {
+    dustPos[i * 3] += Math.sin(clock * 0.3 + i) * dt * 0.07;
+    dustPos[i * 3 + 2] = (dustPos[i * 3 + 2] + dt * (0.04 + (i % 5) * 0.012)) % 7;
+  }
+  dustGeometry.attributes.position.needsUpdate = true;
+
+  // Smooth camera with a small handheld sway
+  direct(dt);
+  const ease = calm ? 1 : 1 - Math.exp(-dt * rate);
+  camPos.lerp(goalPos, ease);
+  camLook.lerp(goalLook, ease);
+  const shake = calm || mode === "end" ? 0 : camPos.distanceTo(camLook) * 0.006;
+  camera.position.set(
+    camPos.x + (noise(clock * 0.5, 20) - 0.5) * shake * 2,
+    camPos.y + (noise(clock * 0.45, 40) - 0.5) * shake * 2,
+    camPos.z + (noise(clock * 0.4, 60) - 0.5) * shake
+  );
+  camera.lookAt(camLook);
+  renderer.render(scene, camera);
+  requestAnimationFrame(frame);
+}
+
+/* ---------- Soft music-box sound, made in code ---------- */
+let audio, master, muted = false;
+function startMusic() {
+  try {
+    audio = new (window.AudioContext || window.webkitAudioContext)();
+    master = audio.createGain();
+    master.gain.value = 0.5;
+    master.connect(audio.destination);
+    const echo = audio.createDelay(1), feedback = audio.createGain();
+    echo.delayTime.value = 0.46; feedback.gain.value = 0.38;
+    echo.connect(feedback).connect(echo); echo.connect(master);
+
+    const chords = [[48, 55, 64, 71], [45, 52, 60, 67], [41, 48, 57, 64], [43, 50, 59, 62]];
+    const note = (midi, volume, length, at) => {
+      const osc = audio.createOscillator(), gain = audio.createGain();
+      osc.type = "sine";
+      osc.frequency.value = 440 * 2 ** ((midi - 69) / 12);
+      gain.gain.setValueAtTime(0, at);
+      gain.gain.linearRampToValueAtTime(volume, at + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + length);
+      osc.connect(gain); gain.connect(master); gain.connect(echo);
+      osc.start(at); osc.stop(at + length + 0.05);
+    };
+    let step = 0;
+    const play = () => {
+      if (document.hidden) return;
+      const chord = chords[Math.floor(step / 8) % 4], now = audio.currentTime + 0.03;
+      if (step % 8 === 0) { note(chord[0], 0.16, 5, now); note(chord[1], 0.09, 5, now); }
+      if (step % 8 !== 7) note(chord[[0, 2, 3, 1, 2, 3, 2, 1][step % 8]] + 12, 0.075, 2.4, now);
+      step++;
+    };
+    play();
+    setInterval(play, 520);
+    $("sound").hidden = false;
+  } catch (error) { console.warn("Sound is not available", error); }
+}
+$("sound").addEventListener("click", () => {
+  muted = !muted;
+  master.gain.setTargetAtTime(muted ? 0 : 0.5, audio.currentTime, 0.1);
+  $("sound").textContent = muted ? "Sound on" : "Sound off";
+});
+
+/* ---------- The film ---------- */
+function caption(text) {
+  $("caption").classList.toggle("on", !!text);
+  if (text) $("caption").textContent = text;
+}
+
+async function openLetter() {
+  if (mode !== "hold") return;
+  $("open").hidden = true;
+  caption("");
+  startMusic();
+
+  mode = "seal"; rate = 1.6;                   // push in on the wax seal
+  await pause(2.4);
+  mode = "unfold"; rate = 1.3;                 // rise as the letter opens
+  await tween(2.4, t => foldBottom(1 - t));
+  await tween(2.2, t => foldTop(1 - t));
+  await pause(0.6);
+
+  mode = "write"; rate = 1.35;                 // follow the pen
+  $("skip").hidden = false;
+  const done = write();
+  if (calm) endWriting();
+  await done;
+  $("skip").hidden = true;
+
+  const from = pen.position.clone();
+  tween(1.8, t => {
+    pen.position.lerpVectors(from, restPos, t);
+    pen.position.z += Math.sin(t * Math.PI) * 0.8;
+  });
+  await pause(1.6);
+
+  mode = "end"; rate = 0.8;                    // final pull-back
+  $("lens").style.opacity = 0;
+  await pause(5);
+  rate = 6;
+  $("again").hidden = false;
+  caption("Drag to move, pinch or scroll to read closer");
+  setTimeout(() => caption(""), 5000);
+}
+$("film").addEventListener("click", openLetter);
+$("open").addEventListener("click", openLetter);
+$("skip").addEventListener("click", endWriting);
+$("again").addEventListener("click", () => location.reload());
+
+/* ---------- Reading controls at the end ---------- */
+const fingers = new Map();
+const film = $("film");
+function moveView(dx, dy, zoom) {
+  view.zoom = Math.min(4, Math.max(1, view.zoom * zoom));
+  const unit = 2 * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * camPos.distanceTo(camLook) / innerHeight;
+  const room = 1 - 1 / view.zoom;
+  view.x = Math.min(3 * room, Math.max(-3 * room, view.x - dx * unit));
+  view.y = Math.min(4.5 * room, Math.max(-4.5 * room, view.y + dy * unit));
+}
+const spread = () => {
+  const [a, b] = [...fingers.values()];
+  return Math.hypot(a.x - b.x, a.y - b.y) || 1;
+};
+film.addEventListener("pointerdown", e => {
+  film.setPointerCapture(e.pointerId);
+  fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+});
+film.addEventListener("pointermove", e => {
+  const old = fingers.get(e.pointerId);
+  if (!old) return;
+  const before = fingers.size === 2 ? spread() : 0;
+  fingers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (mode !== "end") return;
+  const share = 1 / fingers.size;
+  moveView((e.clientX - old.x) * share, (e.clientY - old.y) * share, before ? spread() / before : 1);
+});
+for (const type of ["pointerup", "pointercancel"]) film.addEventListener(type, e => fingers.delete(e.pointerId));
+film.addEventListener("wheel", e => {
+  e.preventDefault();
+  if (mode === "end") moveView(0, 0, Math.exp(-e.deltaY * 0.0015));
+}, { passive: false });
+
+/* ---------- Action! ---------- */
+direct(0);
+camPos.copy(goalPos);
+camLook.copy(goalLook);
+window.filmReady = true;
+caption("");
+$("fade").classList.add("gone");
+requestAnimationFrame(t => { last = t; frame(t); });
+await pause(10.5);
+mode = "hold"; rate = 2;
+$("open").hidden = false;
+caption("Tap the letter to open it");
+</script>
+</body>
+</html>
